@@ -17,8 +17,16 @@ import * as userSearchEngines from "../user_search_engines.js";
 import * as ranking from "./ranking.js";
 import { RegexpCache } from "./ranking.js";
 import { pageKey } from "./page_identity.js";
-import { arcRank, goLinkUrl, SEARCH_SCORE } from "./arc_ranking.js";
-import { GO_LINK_URL } from "./local_config.js";
+import {
+  arcRank,
+  findTabForUrl,
+  goLinkUrl,
+  keywordLaunchUrl,
+  pullRequestMatches,
+  pullRequestNumber,
+  SEARCH_SCORE,
+} from "./arc_ranking.js";
+import { DEFAULT_PR_REPO, GO_LINK_URL } from "./local_config.js";
 import { isHiddenUrl } from "./hidden_hosts.js";
 
 // Set this to true to render relevancy when debugging the ranking scores.
@@ -579,6 +587,32 @@ export class SearchEngineCompleter {
 
     const searchUrl = userSearchEngine.url;
 
+    // PATCH(keyword-tab): "gcal " with nothing after it, for a site-launcher engine (no %s): if
+    // the site is open, offer that tab, so Enter switches to it instead of opening another.
+    if (queryTermsWithoutKeyword.length === 0 && !/%s/i.test(searchUrl)) {
+      await bgUtils.tabRecency.init();
+      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const tabs = (await chrome.tabs.query({})).sort((a, b) =>
+        (a.id === activeTab?.id) - (b.id === activeTab?.id) ||
+        bgUtils.tabRecency.recencyScore(b.id) - bgUtils.tabRecency.recencyScore(a.id)
+      );
+      const tab = findTabForUrl(searchUrl, tabs);
+      if (tab) {
+        const s = new Suggestion({
+          queryTerms,
+          description: "tab",
+          url: tab.url,
+          title: tab.title,
+          tabId: tab.id,
+          relevancy: 2,
+          autoSelect: true,
+          highlightTerms: false,
+          deDuplicate: false,
+        });
+        return [s];
+      }
+    }
+
     const completions = await completionSearch.complete(searchUrl, queryTermsWithoutKeyword);
 
     const makeSuggestion = (query) => {
@@ -740,6 +774,9 @@ export class MultiCompleter {
         }),
       });
     }
+    // PATCH(keyword-tab, pulls): rows that switch to an open tab when there is one.
+    const launchRows = await this.launchRows(query, queryTerms, activeTab);
+    rows.push(...launchRows);
     rows.push({
       kind: "search",
       score: SEARCH_SCORE,
@@ -765,6 +802,73 @@ export class MultiCompleter {
       r.suggestion.generateHtml(request);
       return r.suggestion;
     });
+  }
+
+  // PATCH(keyword-tab, pulls): top rows for a bare search-engine keyword ("gcal": the open
+  // Calendar tab if any, else the engine's URL) and for "pulls <n>" (that PR in every repo it is
+  // open or in history, else in DEFAULT_PR_REPO). An open tab is offered as a tab row, so Enter
+  // switches to it rather than opening a duplicate.
+  async launchRows(query, queryTerms, activeTab) {
+    const launchUrl = keywordLaunchUrl(query, userSearchEngines.keywordToEngine);
+    const prNumber = pullRequestNumber(query);
+    if (!launchUrl && !prNumber) return [];
+    await bgUtils.tabRecency.init();
+    // Most recent first; the tab you are on last (switching to it does nothing).
+    const tabs = (await chrome.tabs.query({}))
+      .filter((t) => !isHiddenUrl(t.url))
+      .sort((a, b) =>
+        (a.id === activeTab?.id) - (b.id === activeTab?.id) ||
+        bgUtils.tabRecency.recencyScore(b.id) - bgUtils.tabRecency.recencyScore(a.id)
+      );
+    const row = (score, { url, title, tabId, description }) => {
+      const kind = tabId != null ? "tab" : "launch";
+      return {
+        kind,
+        score,
+        url,
+        title,
+        suggestion: new Suggestion({
+          queryTerms,
+          description: tabId != null ? "tab" : description,
+          url,
+          title,
+          tabId,
+          relevancy: score,
+          autoSelect: true,
+          highlightTerms: false,
+          deDuplicate: false,
+        }),
+      };
+    };
+    if (launchUrl) {
+      const engine = userSearchEngines.keywordToEngine[query.trim()];
+      const tab = findTabForUrl(launchUrl, tabs);
+      return [
+        tab
+          ? row(100, { url: tab.url, title: tab.title, tabId: tab.id })
+          : row(100, {
+            url: launchUrl,
+            title: engine.description || launchUrl,
+            description: "site",
+          }),
+      ];
+    }
+    await HistoryCache.onLoaded();
+    const matches = pullRequestMatches(prNumber, tabs, HistoryCache.history);
+    if (matches.length === 0 && DEFAULT_PR_REPO) {
+      matches.push({
+        repo: DEFAULT_PR_REPO,
+        url: `https://github.com/${DEFAULT_PR_REPO}/pull/${prNumber}`,
+        title: `${DEFAULT_PR_REPO}#${prNumber}`,
+      });
+    }
+    return matches.map((m, i) =>
+      row(100 - i * 0.01, {
+        ...m,
+        title: m.title || `${m.repo}#${prNumber}`,
+        description: "pull request",
+      })
+    );
   }
 
   // Rank them, simplify the URLs, and de-duplicate suggestions with the same simplified URL.

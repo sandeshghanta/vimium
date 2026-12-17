@@ -141,6 +141,7 @@ export function arcRank(query, rows, now = Date.now()) {
   const kindOrder = {
     url: -1,
     golink: 0,
+    launch: 0,
     tab: 1,
     bookmark: 2,
     search: 3,
@@ -184,4 +185,69 @@ export function goLinkUrl(query, template) {
   const m = /^go\/(\S+)$/i.exec(query.trim());
   if (!m || !template) return null;
   return template.replace("%s", m[1]);
+}
+
+// PATCH(keyword-tab): a search engine with no %s is a site launcher ("gcal" ->
+// https://calendar.google.com). Typing just its keyword -> that URL, or null.
+export function keywordLaunchUrl(query, keywordToEngine) {
+  const q = query.trim();
+  if (!q || /\s/.test(q) || !Object.hasOwn(keywordToEngine, q)) return null;
+  const url = keywordToEngine[q].url;
+  return /%s/i.test(url) ? null : url;
+}
+
+// The first tab (pass them most recent first) on `url`'s site at or below its path: the open
+// Calendar tab at calendar.google.com/calendar/u/0/r/week for https://calendar.google.com.
+export function findTabForUrl(url, tabs) {
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = (h) => h.replace(/^www\./, "").toLowerCase();
+  const path = target.pathname.replace(/\/+$/, "");
+  return tabs.find((t) => {
+    try {
+      const u = new URL(t.url);
+      if (host(u.hostname) !== host(target.hostname)) return false;
+      const p = u.pathname.replace(/\/+$/, "");
+      return p === path || p.startsWith(path + "/");
+    } catch {
+      return false;
+    }
+  }) ?? null;
+}
+
+// PATCH(pulls): "pulls 1234" / "pull #1234" / "pr 1234" -> 1234, else null.
+export function pullRequestNumber(query) {
+  const m = /^(?:pulls?|prs?)\s+#?(\d+)$/i.exec(query.trim());
+  return m ? m[1] : null;
+}
+
+// Every GitHub PR numbered `number` that is open in a tab or in history, one per repo: open tabs
+// first (tabs most recent first), then history by last visit. `tabs` are { id, url, title },
+// `history` { url, title, lastVisitTime }. Returns [{ repo, url, title, tabId? }].
+export function pullRequestMatches(number, tabs, history) {
+  const re = new RegExp(
+    `^https?://(?:www\\.)?github\\.com/([^/]+/[^/]+)/pull/${number}(?:[/?#]|$)`,
+    "i",
+  );
+  const byRepo = new Map();
+  for (const t of tabs) {
+    const m = re.exec(t.url ?? "");
+    if (m && !byRepo.has(m[1].toLowerCase())) {
+      byRepo.set(m[1].toLowerCase(), { repo: m[1], url: t.url, title: t.title, tabId: t.id });
+    }
+  }
+  const visits = history.filter((h) => re.test(h.url ?? ""))
+    .sort((a, b) => (b.lastVisitTime ?? 0) - (a.lastVisitTime ?? 0));
+  for (const h of visits) {
+    const repo = re.exec(h.url)[1];
+    if (byRepo.has(repo.toLowerCase())) continue;
+    // Prefer the PR's main page over the /files or /commits view you last had open.
+    const url = `https://github.com/${repo}/pull/${number}`;
+    byRepo.set(repo.toLowerCase(), { repo, url, title: h.title || `${repo}#${number}` });
+  }
+  return [...byRepo.values()];
 }

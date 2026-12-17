@@ -13,7 +13,10 @@ writeFileSync(join(tmp, "package.json"), '{"type": "module"}');
 for (const f of ["arc_ranking.js", "page_identity.js", "hidden_hosts.js", "local_config.js"]) {
   copyFileSync(join(srcDir, f), join(tmp, f));
 }
-const { arcRank, goLinkUrl, SEARCH_SCORE } = await import(pathToFileURL(join(tmp, "arc_ranking.js")).href);
+const {
+  arcRank, goLinkUrl, SEARCH_SCORE, keywordLaunchUrl, findTabForUrl, pullRequestNumber,
+  pullRequestMatches,
+} = await import(pathToFileURL(join(tmp, "arc_ranking.js")).href);
 const { isHiddenUrl } = await import(pathToFileURL(join(tmp, "hidden_hosts.js")).href);
 
 const NOW = Date.parse("2026-11-23T12:00:00Z");
@@ -217,6 +220,59 @@ check("hidden hosts: isHiddenUrl matches the host and its subdomains only", () =
   assert.equal(isHiddenUrl("https://notapp.slack.com.evil.test/", H), false);
   assert.equal(isHiddenUrl("chrome://newtab/", H), false);
   assert.equal(isHiddenUrl("", H), false);
+});
+
+
+check("keyword launcher: 'gcal' alone -> the engine URL; only for engines without %s", () => {
+  const engines = {
+    gcal: { keyword: "gcal", url: "https://calendar.google.com" },
+    w: { keyword: "w", url: "https://en.wikipedia.org/w/index.php?search=%s" },
+  };
+  assert.equal(keywordLaunchUrl("gcal", engines), "https://calendar.google.com");
+  assert.equal(keywordLaunchUrl(" gcal ", engines), "https://calendar.google.com");
+  assert.equal(keywordLaunchUrl("w", engines), null);
+  assert.equal(keywordLaunchUrl("gcal week", engines), null);
+  assert.equal(keywordLaunchUrl("constructor", engines), null);
+});
+
+check("findTabForUrl: same site at or below the path, first (most recent) wins", () => {
+  const tabs = [
+    { id: 1, url: "https://mail.google.com/mail/u/0/" },
+    { id: 2, url: "https://calendar.google.com/calendar/u/0/r/week" },
+    { id: 3, url: "https://calendar.google.com/calendar/u/1/r" },
+  ];
+  assert.equal(findTabForUrl("https://calendar.google.com", tabs).id, 2);
+  assert.equal(findTabForUrl("https://calendar.google.com/calendar/u/1", tabs).id, 3);
+  assert.equal(findTabForUrl("https://google.com", tabs), null);
+  assert.equal(findTabForUrl("https://calendar.google.com/cal", tabs), null); // not a path prefix
+  assert.equal(findTabForUrl("not a url", tabs), null);
+});
+
+check("pullRequestNumber parses 'pulls N' and friends only", () => {
+  assert.equal(pullRequestNumber("pulls 1234"), "1234");
+  assert.equal(pullRequestNumber("pull #77"), "77");
+  assert.equal(pullRequestNumber("PR 5"), "5");
+  assert.equal(pullRequestNumber("pulls"), null);
+  assert.equal(pullRequestNumber("pulls abc"), null);
+  assert.equal(pullRequestNumber("pulls 12 x"), null);
+});
+
+check("pullRequestMatches: every repo with that PR, tabs first, then history by last visit", () => {
+  const tabs = [
+    { id: 9, url: "https://github.com/acme/web/pull/42/files", title: "Fix web · #42" },
+  ];
+  const history = [
+    { url: "https://github.com/acme/api/pull/42", title: "API #42", lastVisitTime: 10 },
+    { url: "https://github.com/acme/cli/pull/42/commits", title: "CLI #42", lastVisitTime: 30 },
+    { url: "https://github.com/acme/web/pull/42", title: "Fix web · #42", lastVisitTime: 50 },
+    { url: "https://github.com/acme/api/pull/421", title: "other PR", lastVisitTime: 99 },
+    { url: "https://github.com/acme/api/pull/4", title: "other PR", lastVisitTime: 99 },
+  ];
+  const out = pullRequestMatches("42", tabs, history);
+  assert.deepEqual(out.map((r) => r.repo), ["acme/web", "acme/cli", "acme/api"]);
+  assert.equal(out[0].tabId, 9);
+  assert.equal(out[1].url, "https://github.com/acme/cli/pull/42");
+  assert.deepEqual(pullRequestMatches("7", tabs, history), []);
 });
 
 console.log(`${n} checks passed`);

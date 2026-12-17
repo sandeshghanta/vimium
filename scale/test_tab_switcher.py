@@ -163,6 +163,35 @@ async def run(ext: str) -> int:
             await pages["B"].wait_for_timeout(300)
             check("full circle -> stays put", await active() == "B", await active())
 
+            # 7. A link opened in a background tab (Cmd/Ctrl+click) is where Ctrl+Tab goes next,
+            #    though it was never visited; once visited, normal recency takes over.
+            mod = "Meta" if sys.platform == "darwin" else "Control"
+            await pages["B"].evaluate(
+                f"""() => {{ const a = document.createElement('a'); a.id = 'lnk';
+                    a.href = 'http://site.test:{port}/N'; a.textContent = 'link';
+                    document.body.appendChild(a); }}""")
+            await pages["B"].click("#lnk", modifiers=[mod])
+            await pages["B"].wait_for_timeout(800)
+            check("Cmd+click opened a background tab", await active() == "B", await active())
+            await call("tabSwitcherNext")
+            await call("tabSwitcherCommit")
+            await pages["B"].wait_for_timeout(400)
+            check("Ctrl+Tab after Cmd+click -> the new link tab", await active() == "N", await active())
+            await call("tabSwitcherNext")
+            await call("tabSwitcherCommit")
+            await pages["B"].wait_for_timeout(400)
+            check("Ctrl+Tab again -> back to the page the link was on", await active() == "B",
+                  await active())
+            # A background tab opened from another page doesn't jump B's queue.
+            await sw.evaluate(
+                f"""chrome.tabs.create({{url: 'http://site.test:{port}/M', active: false,
+                    openerTabId: {await sw.evaluate("chrome.tabs.query({}).then(ts => ts.find(t => t.title === 'Page A').id)")}}})""")
+            await pages["B"].wait_for_timeout(600)
+            await call("tabSwitcherNext")
+            await call("tabSwitcherCommit")
+            await pages["B"].wait_for_timeout(400)
+            check("a link opened from another tab is not first", await active() == "N", await active())
+
             await ctx.close()
     server.shutdown()
     return failures

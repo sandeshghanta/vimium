@@ -19,6 +19,45 @@ const SHOW_DELAY_MS = 150;
 // If Hammerspoon never sends the commit (e.g. it missed the Ctrl release), drop the session.
 const IDLE_MS = 10000;
 
+// PATCH(tab-switcher): links opened in a background tab (Cmd+click, middle click) from a page come
+// first in that page's Ctrl+Tab list, until you visit them: "open a link, Ctrl+Tab to read it".
+// Never-visited tabs are otherwise unknown to tabRecency and would sort last. Kept apart from
+// tabRecency so `^` and the Vomnibar's tab scores are unchanged. Stored in chrome.storage.session
+// because the service worker sleeps between the click and the Ctrl+Tab.
+const FRESH_KEY = "tabSwitcherFreshTabs";
+let freshQueue = Promise.resolve();
+
+function updateFresh(fn) {
+  freshQueue = freshQueue.then(async () => {
+    const list = (await chrome.storage.session.get(FRESH_KEY))[FRESH_KEY] ?? [];
+    await chrome.storage.session.set({ [FRESH_KEY]: fn(list) });
+  }).catch((e) => console.error("tab switcher:", e));
+  return freshQueue;
+}
+
+// Opened-from-`openerId` tabs not visited yet, newest first.
+export async function freshTabIdsFor(openerId) {
+  await freshQueue;
+  const list = (await chrome.storage.session.get(FRESH_KEY))[FRESH_KEY] ?? [];
+  return list.filter((e) => e.opener === openerId).map((e) => e.id).reverse();
+}
+
+// Registered at the top level so Chrome wakes the service worker for these events.
+chrome.tabs.onCreated.addListener((tab) => {
+  // Session-restored tabs and Cmd+T tabs have no opener or open active; they don't count.
+  if (tab.active || tab.openerTabId == null) return;
+  updateFresh((list) => [
+    ...list.filter((e) => e.id !== tab.id),
+    { id: tab.id, opener: tab.openerTabId },
+  ]);
+});
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  updateFresh((list) => list.filter((e) => e.id !== tabId));
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  updateFresh((list) => list.filter((e) => e.id !== tabId && e.opener !== tabId));
+});
+
 let session = null;
 // Key events arrive faster than chrome.* calls resolve, so handle them one at a time, in order.
 let queue = Promise.resolve();
@@ -80,7 +119,12 @@ async function start() {
   const untracked = [...tabs.values()]
     .filter((t) => t.id !== active.id && !trackedSet.has(t.id))
     .sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
-  const recent = [...tracked.map((id) => tabs.get(id)), ...untracked];
+  const fresh = (await freshTabIdsFor(active.id)).filter((id) => tabs.has(id));
+  const freshSet = new Set(fresh);
+  const recent = [
+    ...fresh.map((id) => tabs.get(id)),
+    ...[...tracked.map((id) => tabs.get(id)), ...untracked].filter((t) => !freshSet.has(t.id)),
+  ];
   const order = [active, ...recent].slice(0, MAX_TABS);
   if (order.length < 2) return;
   session = { order, index: 0, originTabId: active.id, shown: false };

@@ -71,6 +71,21 @@ fork's tests and notes.
   suggested shortcuts. Tabs you haven't visited since Vimium started are ordered by Chrome's
   `lastAccessed`. No panel on pages Vimium can't run on (chrome://, Web Store); switching still
   works there. `uv run scale/test_tab_switcher.py` checks it end to end.
+  A link you open in a background tab (Cmd+click, middle click) comes first in that page's list
+  until you visit it, so open a link, then Ctrl+Tab lands on it. Tabs opened from another page, Cmd+T
+  tabs and restored tabs don't count. The list of such tabs lives in `chrome.storage.session`,
+  apart from `tabRecency`, so `^` and the Vomnibar's tab scores don't change.
+- **Keyword launchers switch to the open tab** (`PATCH(keyword-tab)`; `keywordLaunchUrl` and
+  `findTabForUrl` in `arc_ranking.js`, `launchRows` in `completers.js`) — a custom search engine
+  with no `%s` (`gcal: https://calendar.google.com`) opens a site. Typing just its keyword (`gcal`)
+  or the keyword and a space (`gcal `) gives a row for the most recent open tab on that site at or
+  below the URL's path, so Enter switches to it. With no such tab, `gcal` gets a row that opens
+  the URL.
+- **`pulls <n>`** (`PATCH(pulls)`; `pullRequestNumber` and `pullRequestMatches` in
+  `arc_ranking.js`) — also `pull`, `pr`, `prs`, `#<n>`. One row per repo where PR `<n>` is open
+  in a tab or in history: open tabs first (Enter switches), then by last visit, each linking to
+  the PR's main page. If no repo has it, one row for `DEFAULT_PR_REPO` (`local_config.js`,
+  `scaleapi/agent-resource-plane`).
 - This `scale/` folder (tests + notes). Chrome ignores it; keep it free of
   `__pycache__` (Chrome refuses to load an extension containing `_`-prefixed names).
 

@@ -204,6 +204,68 @@ async def run(ext: str) -> int:
                   not any("app.slack.com" in u for u in urls), str(urls))
             await box.press("Escape")
 
+            # 10. A site-launcher search engine ("gcal: <url>", no %s) whose site is
+            #     already open: "gcal" + Enter and "gcal " + Enter switch to that tab, no new tab.
+            cal_url = f"http://cal.test:{port}"
+            await sw.evaluate(f"Settings.set('searchEngines', 'gcal: {cal_url} Calendar')")
+            cal_tab = await ctx.new_page()
+            await cal_tab.goto(cal_url + "/calendar/u/0/r/week")
+            await page.bring_to_front()
+            await page.wait_for_timeout(500)
+
+            async def active_url():
+                return await sw.evaluate(
+                    "chrome.tabs.query({active: true, lastFocusedWindow: true}).then(t => t[0].url)")
+
+            for typed in ("gcal", "gcal "):
+                n_before = len(ctx.pages)
+                frame, box = await open_vomnibar(page, sw)
+                await box.press_sequentially(typed, delay=60)
+                await page.wait_for_timeout(800)
+                await box.press("Enter")
+                await page.wait_for_timeout(800)
+                url = await active_url()
+                check(f"'{typed}' + Enter switches to the open Calendar tab",
+                      url.startswith(cal_url + "/calendar") and len(ctx.pages) == n_before,
+                      f"{url} pages {n_before}->{len(ctx.pages)}")
+                await page.bring_to_front()
+                await page.wait_for_timeout(300)
+
+            await cal_tab.close()
+            await page.wait_for_timeout(300)
+            frame, box = await open_vomnibar(page, sw)
+            await box.press_sequentially("gcal", delay=60)
+            await page.wait_for_timeout(800)
+            url = await enter_and_get_url(box)
+            check("'gcal' + Enter opens the site when no tab has it", url.startswith(cal_url), url)
+
+            # 11. "pulls <n>": that PR number in every repo in history, else the default repo.
+            await sw.evaluate("""Promise.all([
+                chrome.history.addUrl({url: 'https://github.com/acme/web/pull/42'}),
+                chrome.history.addUrl({url: 'https://github.com/acme/api/pull/42/files'}),
+                chrome.history.addUrl({url: 'https://github.com/acme/api/pull/420'}),
+            ])""")
+            await page.wait_for_timeout(500)
+            frame, box = await open_vomnibar(page, sw)
+            await box.press_sequentially("pulls 42", delay=40)
+            await page.wait_for_timeout(800)
+            urls = await frame.eval_on_selector_all(
+                "#vomnibar ul li", "els => els.map(e => e.querySelector('.url')?.textContent || '')")
+            prs = [u for u in urls if "/pull/" in u]
+            check("'pulls 42' lists PR 42 of every repo in history, nothing else",
+                  len(prs) == 2 and all(u.rstrip("/").endswith("/pull/42") for u in prs)
+                  and any("acme/web" in u for u in prs) and any("acme/api" in u for u in prs),
+                  str(urls))
+            url = await enter_and_get_url(box)
+            check("'pulls 42' + Enter opens one of them", url.rstrip("/").endswith("/pull/42"), url)
+
+            frame, box = await open_vomnibar(page, sw)
+            await box.press_sequentially("pulls 77", delay=40)
+            await page.wait_for_timeout(800)
+            url = await enter_and_get_url(box)
+            check("'pulls 77' (not in history) opens the default repo's PR",
+                  url == "https://github.com/scaleapi/agent-resource-plane/pull/77", url)
+
             await ctx.close()
     server.shutdown()
     return failures

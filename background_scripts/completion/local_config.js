@@ -9,3 +9,7 @@ export const GO_LINK_URL = "https://scale.gocleary.com/go/%s";
 export const HIDDEN_HOSTS = [
   "app.slack.com", // Hammerspoon Ctrl+E opens the Slack app
 ];
+
+// "pulls <number>" in the Vomnibar: the PR with that number in every repo you have it open or in
+// history; if none, this repo's PR. Set to null to show nothing in that case.
+export const DEFAULT_PR_REPO = "scaleapi/agent-resource-plane";
